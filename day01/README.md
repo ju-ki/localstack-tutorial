@@ -568,3 +568,87 @@ aws logs tail /aws/lambda/log-event --follow
 - [Lambda の実行環境のライフサイクル](https://docs.aws.amazon.com/ja_jp/lambda/latest/dg/lambda-runtime-environment.html)
 - [Lambda の同時実行について](https://docs.aws.amazon.com/ja_jp/lambda/latest/dg/lambda-concurrency.html)
 - [aws logs tail（CLI リファレンス）](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/logs/tail.html)
+
+---
+
+# 演習7: SQS と SNS — メッセージを渡す
+
+## 自分のまとめ
+
+- SQSでメッセージを送って、受け取っても即座には消えない。理由としては相手が受け取って処理が完了したという確証がこのSQSのアーキテクチャなので、仮に失敗したとしても再処理できるようになっている。
+- Visibility timeoutを設定すると、1回receiveをするとその間はrecieveしたとしても他の人からメッセージを受け取れない。これが適切に設定されていないと二重処理される可能性がある。
+- SNSはサブスクライブしている相手に対して一斉に送信するのに対して、SQSはpull型の仕組みなので受け取った側が1件のメッセージを処理するといった形にある
+
+## メッセージの状態
+
+| 状態 | きっかけ | `get-queue-attributes` で見える数 |
+| --- | --- | --- |
+| 受け取れる | send した直後 / VisibilityTimeout が切れた | `ApproximateNumberOfMessages` |
+| 他の人から見えない | 誰かが receive した（VisibilityTimeout の間） | `ApproximateNumberOfMessagesNotVisible` |
+| 消える | 受け取った人が `delete-message` した | どちらも 0 |
+
+- 「処理が終わった」という確証は、受け手が `delete-message` を呼ぶことで SQS に伝わる（TCP の ACK に近いが、ACK は「届いた」、delete は「処理まで終わった」の確認）
+- VisibilityTimeout は何もしなくても初期値 30 秒で効いている。処理にかかる最大時間より長くしておく。処理中に延長するには `change-message-visibility`
+- 削除には MessageId ではなく `ReceiptHandle` を使う。ReceiptHandle は「受け取り1回」ごとに毎回変わる札で、受け取った人だけが消せる
+- SNS → SQS は、SNS がメッセージを JSON で包んでキューに新しく送っている。そのため SQS 側の MessageId は publish のときとは別になり、元の本文は Body の `Message` に入る
+
+## 受け取れる相手の数
+
+| | 1件のメッセージを処理する相手 | 仕組み |
+| --- | --- | --- |
+| SQS だけ | 1人（受け手を増やすと手分けして片付ける） | 受け手が取りに来る（pull） |
+| SNS | サブスクライブしている全員（ファンアウト） | SNS が配る（push） |
+
+1つの出来事を複数のシステムにそれぞれ処理させたいときは、SNS トピックに複数の SQS キューをサブスクライブさせる。
+
+## 実行したコマンド
+
+```zsh
+QUEUE_URL=http://sqs.ap-northeast-1.localhost.localstack.cloud:4566/000000000000/day01-queue
+
+# キューを作って送る・受け取る・消す
+aws sqs create-queue --queue-name day01-queue
+aws sqs send-message --queue-url "$QUEUE_URL" --message-body "test message"
+aws sqs receive-message --queue-url "$QUEUE_URL"
+aws sqs delete-message --queue-url "$QUEUE_URL" --receipt-handle "<受け取ったときの ReceiptHandle>"
+
+# キューの属性を見る（--attribute-names がないと何も返らない）
+aws sqs get-queue-attributes --queue-url "$QUEUE_URL" --attribute-names All
+
+# トピックを作り、キューをサブスクライブさせて publish する
+aws sns create-topic --name day01-queue   # ※教材の名前は day01-topic
+aws sns subscribe --topic-arn arn:aws:sns:ap-northeast-1:000000000000:day01-queue \
+  --protocol sqs --notification-endpoint arn:aws:sqs:ap-northeast-1:000000000000:day01-queue
+aws sns publish --topic-arn arn:aws:sns:ap-northeast-1:000000000000:day01-queue --message "Hello World"
+aws sqs receive-message --queue-url "$QUEUE_URL"
+```
+
+## つまずいたところ
+
+1. **delete-message を「いらないものを例外的に消すコマンド」だと考えた**
+   実際は、処理が終わるたびに毎回呼ぶ最後の一手。SQS は受け取られただけでは決して消さない
+2. **`get-queue-attributes` が何も返さなかった**
+   `--attribute-names` で欲しい属性を指定する必要がある（全部なら `All`）
+3. **待ち時間の属性を `ReceiveMessageWaitTimeSeconds` だと考えた**
+   これはキューが空のときに receive が待つ秒数（ロングポーリング）。受け取ったあとのメッセージが隠れる時間は `VisibilityTimeout`
+4. **VisibilityTimeout 切れで起きることを「二重送信」と呼んだ**
+   送った側は何もしていない。キューが同じメッセージをもう一度渡すので「二重処理」
+5. **subscribe の `--notification-endpoint` にキューの URL を渡した**
+   `InvalidParameter: SQS endpoint ARN` と出た。SQS の場合はキューの ARN を渡す
+6. **トピック名をキューと同じ `day01-queue` にした**
+   別サービスなので作れてしまうが、ARN のサービス部分しか違わず紛らわしい
+7. **SQS は「一部に送る」と考えた**
+   SQS は自分から送らない。受け手が取りに来て、1件を処理するのは1人
+
+## LocalStack と本番 AWS の違いメモ
+
+- 本番では、SQS キューに「この SNS トピックから送ってよい」というキューポリシー（`sqs:SendMessage`、`aws:SourceArn` 条件）がないと SNS から届かない。LocalStack ではなくても届いた
+- 標準キューは、本番では VisibilityTimeout を正しく設定していても、まれに同じメッセージが2回届く（少なくとも1回の配信）。受け手は2回来ても困らない作りにする
+- キュー URL は LocalStack では `sqs.<region>.localhost.localstack.cloud:4566` の形。本番は `https://sqs.<region>.amazonaws.com/<アカウントID>/<キュー名>`
+
+## 参考ドキュメント
+
+- [Amazon SQS の基本的なアーキテクチャ](https://docs.aws.amazon.com/ja_jp/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-basic-architecture.html)
+- [SQS の可視性タイムアウト](https://docs.aws.amazon.com/ja_jp/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html)
+- [Lambda と SQS（可視性タイムアウトの推奨値）](https://docs.aws.amazon.com/ja_jp/lambda/latest/dg/services-sqs-configure.html)
+- [Amazon SQS キューへの Amazon SNS メッセージのファンアウト](https://docs.aws.amazon.com/ja_jp/sns/latest/dg/sns-sqs-as-subscriber.html)
