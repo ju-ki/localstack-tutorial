@@ -652,3 +652,108 @@ aws sqs receive-message --queue-url "$QUEUE_URL"
 - [SQS の可視性タイムアウト](https://docs.aws.amazon.com/ja_jp/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-visibility-timeout.html)
 - [Lambda と SQS（可視性タイムアウトの推奨値）](https://docs.aws.amazon.com/ja_jp/lambda/latest/dg/services-sqs-configure.html)
 - [Amazon SQS キューへの Amazon SNS メッセージのファンアウト](https://docs.aws.amazon.com/ja_jp/sns/latest/dg/sns-sqs-as-subscriber.html)
+
+---
+
+# 仕上げ課題: S3 に置くと Lambda が動く
+
+`s3-demo-bucket` の `uploads/` にオブジェクトを置くと、Lambda `day01-on-upload` がバケット名とキーをログに出す。`notes/` に置いたときは動かない。
+
+## 自分のまとめ
+
+- サービス間の連携を行う場合には機能にあったポリシーを設定する必要がある。今回の例であればs3にファイルがアップロードされた際に、lambda関数を呼び、cloudwatch logにログを吐くことから、s3が特定のリソースから呼ばれた時にのみlambdaをinvokeすることを許可するといった設定。
+- ただしむやみやたらにつけるのではなく最小権限で作成する。
+- 実行ロールとリソースポリシーかな。判断の軸は矢印が呼び出すのであればリソースポリシー、読みに行くのであれば実行ロール
+
+## 全体の流れ
+
+```
+自分 →(put-object / cp)→ S3 →(event を渡して直接呼ぶ)→ Lambda →(console.log)→ CloudWatch Logs
+```
+
+- CloudWatch Logs は途中でイベントを受け渡す役ではなく、Lambda が書いた結果の置き場（流れの一番最後）
+- event を作るのは S3。演習5の `--payload` と違い、JSON の形は S3 が決める
+- S3 は「1オブジェクトにつき1回」関数を呼ぶ。4ファイルを `cp --recursive` で上げると 4回、別々の RequestId で呼ばれ、各 event の `Records` には1件ずつ入る
+
+## 2つの設定と2つの権限
+
+| | 決めること | 付ける場所 | 今回の中身 |
+| --- | --- | --- | --- |
+| 通知設定 | いつ・どの関数を呼ぶか | バケット（`put-bucket-notification-configuration`） | `s3:ObjectCreated:*`、関数の ARN、prefix `uploads/` |
+| リソースポリシー | 誰がこの関数を呼んでよいか（関数に**入ってくる**呼び出し） | Lambda 関数（`add-permission`） | `s3.amazonaws.com` が、`s3-demo-bucket` からに限り `lambda:InvokeFunction` |
+| 実行ロール | 関数が処理中に他のサービスへ何をしてよいか（関数から**出ていく**操作） | 関数に設定したロール（演習2の `sample-role`） | `s3-demo-bucket` の ListBucket / GetObject |
+
+- 関数を改造してアップロードされたファイルを `GetObject` で読むなら、確認するのは実行ロールの側
+- 本物の AWS では、通知設定を保存するときに S3 が「この関数を呼べるか」を確かめるので、`add-permission` を先に実行する
+
+## イベントタイプ
+
+| イベント | いつ出るか |
+| --- | --- |
+| `s3:ObjectCreated:Put` | `put-object`、ローカルから `aws s3 cp` |
+| `s3:ObjectCreated:Post` | ブラウザのフォームから POST でアップロード |
+| `s3:ObjectCreated:Copy` | S3 の中で別のオブジェクトから複製（`cp s3://... s3://...`） |
+| `s3:ObjectCreated:CompleteMultipartUpload` | 大きいファイルを分割して送ったとき（CLI の初期設定では 8MB 以上） |
+
+どんな手段で作られても拾いたいので `s3:ObjectCreated:*` を使った。
+
+## 実行したコマンド
+
+```zsh
+# 関数を作り、設定（handler）を直して確認する
+aws lambda update-function-configuration --function-name day01-on-upload --handler day01/day01-on-upload.handler
+aws lambda invoke --function-name day01-on-upload --log-type Tail --query "LogResult" --output text response.json | base64 --decode
+
+# S3 からの呼び出しを許可する（最初は source-arn なし → 次に my-bucket のまま → s3-demo-bucket で作り直し）
+aws lambda remove-permission --function-name day01-on-upload --statement-id s3
+aws lambda add-permission --function-name day01-on-upload --statement-id s3 \
+  --action lambda:InvokeFunction --principal s3.amazonaws.com \
+  --source-arn arn:aws:s3:::s3-demo-bucket
+
+# 通知設定（最初は Filter なし → notes/ でも呼ばれることを確認してから prefix を追加）
+aws s3api put-bucket-notification-configuration --bucket s3-demo-bucket --notification-configuration file://config/notification.json
+aws s3api get-bucket-notification-configuration --bucket s3-demo-bucket
+
+# 置いてログを見る
+aws s3 cp notes/ s3://s3-demo-bucket/notes --recursive     # 呼ばれない
+aws s3 cp notes/ s3://s3-demo-bucket/uploads --recursive   # 4回呼ばれる
+aws logs tail /aws/lambda/day01-on-upload --since 1m
+```
+
+## つまずいたところ
+
+1. **流れを「S3 → CloudWatch Logs → Lambda」だと考えた**
+   S3 が Lambda を直接呼ぶ。Logs は Lambda の出力先
+2. **呼び出しの条件を「ポリシーで設定する」と考えた**
+   ポリシーは許可だけ。「いつ誰を呼ぶか」はバケットの通知設定
+3. **ローカルからの `aws s3 cp` を `Copy` イベントだと考えた**
+   中身を新しく送るので `Put`（大きいと `CompleteMultipartUpload`）。`Copy` は S3 同士の複製
+4. **リソースポリシーの向きを「lambda が s3 の関数を呼んで良い」と言った**
+   正しくは「S3 が Lambda の関数を呼んで良い」。呼ぶのが S3、呼ばれるのが Lambda
+5. **`--source-arn` にドキュメント例の `my-bucket` を入れたままにした**
+   出力の `Condition` を見て気づき、`s3-demo-bucket` で作り直した
+6. **Filter なしでも「何も起きない」と見えた**
+   `logs tail` で演習5の `/aws/lambda/log-event` を見ていた。関数ごとにロググループは別
+7. **`JSON.stringify(event, null, 2)` のログが崩れて読めなかった**
+   改行がターミナル上で行頭に戻って上書きされていた。整形せず1行で出すと読める
+8. **`?? ""` で取り出し失敗を防げると思った**
+   `??` が見るのは最後の値だけ。途中の `Records` や `s3` が無いと、その前に TypeError で止まる
+9. **`GetObject` を足すのは「リソースポリシー」と答えた**
+   関数から S3 へ読みに行く操作なので実行ロール
+
+## LocalStack と本番 AWS の違いメモ
+
+- 条件等が厳格ではないので、ないリソース等を指定しても通ってしまう
+- 本番では、通知設定を保存するときに S3 が関数を呼べるかを確かめる。`add-permission` が無いと `Unable to validate the following destination configurations` で保存できない。LocalStack は確かめないので順番が逆でも通る
+- 本番では `--source-arn` に加えて `--source-account` も付けるのが推奨（S3 の ARN にはアカウント ID が入らないため、他人のアカウントの同名バケットと区別できない）
+- S3 イベントのキーは URL エンコードされて届く。LocalStack ではスペースが `%20`、本番では `+` になる。そのまま `get-object` に使うと `NoSuchKey` になるので、デコードしてから使う
+- `--log-type Tail` で結果のログを受け取れるのは自分で invoke したときだけ。S3 から呼ばれた分は CloudWatch Logs で確認する（本番も同じ）
+
+## 参考ドキュメント
+
+- [Amazon S3 イベント通知](https://docs.aws.amazon.com/ja_jp/AmazonS3/latest/userguide/EventNotifications.html)
+- [S3 イベント通知のタイプ](https://docs.aws.amazon.com/ja_jp/AmazonS3/latest/userguide/notification-how-to-event-types-and-destinations.html)
+- [Lambda で Amazon S3 イベント通知を処理する](https://docs.aws.amazon.com/ja_jp/lambda/latest/dg/with-s3.html)
+- [Lambda のリソースベースのポリシー](https://docs.aws.amazon.com/ja_jp/lambda/latest/dg/access-control-resource-based.html)
+- [Lambda 実行ロール](https://docs.aws.amazon.com/ja_jp/lambda/latest/dg/lambda-intro-execution-role.html)
+- [put-bucket-notification-configuration（CLI リファレンス）](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/put-bucket-notification-configuration.html)
