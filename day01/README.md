@@ -757,3 +757,70 @@ aws logs tail /aws/lambda/day01-on-upload --since 1m
 - [Lambda のリソースベースのポリシー](https://docs.aws.amazon.com/ja_jp/lambda/latest/dg/access-control-resource-based.html)
 - [Lambda 実行ロール](https://docs.aws.amazon.com/ja_jp/lambda/latest/dg/lambda-intro-execution-role.html)
 - [put-bucket-notification-configuration（CLI リファレンス）](https://awscli.amazonaws.com/v2/documentation/api/latest/reference/s3api/put-bucket-notification-configuration.html)
+
+---
+
+# 片付けと Day1 の振り返り
+
+## Day1 のまとめ（自分の言葉で3行）
+
+- Day1では基本的なサービスをCLIを使って学んだ。
+- 各々のサービスは最小限の権限で設定することが大切である。
+- localstackでは本番のawsのcliではエラーになるようなことも通ってしまうので、気をつけて作成する必要がある
+
+## 振り返りの3つの問い
+
+1. **LocalStack と本物の AWS で、CLI の使い方が違うのはどこだけか**
+   全てのサービスを `localhost:4566` で受け取る。認証情報はダミーで、アカウント `000000000000` のルートユーザーとして送っている。コマンドの書き方（`aws s3api ...` の部分）は本番と同じ
+2. **信頼ポリシー・権限ポリシー・リソースポリシーの違い**
+   権限ポリシーは何をどのリソースに対して良いかを決めるもの。信頼ポリシーは誰がこのロールを引き受けて良いかを決めるもの。リソースポリシーは誰がどの処理を呼び出せるか決めるもの（リソース側に付く）
+3. **SQS と SNS の使い分け**
+   一斉配信をするのなら SNS。重い処理などの非同期処理で、受け手が自分のペースで1件ずつ取りに来て処理するなら SQS
+
+## 片付けで実行したコマンド
+
+```zsh
+# Lambda 関数
+aws lambda delete-function --function-name log-event
+aws lambda delete-function --function-name day01-on-upload
+aws lambda list-functions
+
+# S3（中身があると BucketNotEmpty になるので、先に中身を消す）
+aws s3 rm s3://s3-demo-bucket --recursive
+aws s3api delete-bucket --bucket s3-demo-bucket
+aws s3api list-buckets
+
+# DynamoDB（コンテナ作り直しで既に消えていた → ResourceNotFoundException）
+aws dynamodb delete-table --table-name Day01Notes
+aws dynamodb list-tables
+
+# SQS と SNS
+aws sqs delete-queue --queue-url "http://sqs.ap-northeast-1.localhost.localstack.cloud:4566/000000000000/day01-queue"
+aws sns delete-topic --topic-arn arn:aws:sns:ap-northeast-1:000000000000:day01-queue
+
+# IAM ロール（使っている Lambda を消してから最後に）
+aws iam delete-role --role-name sample-role
+aws iam list-roles
+```
+
+## つまずいたところ
+
+1. **ロールを Lambda が使っていると `DeleteConflict` で消せないと考えた**
+   `DeleteConflict` はロールにポリシーが付いたままのときのエラー。Lambda が使っていてもロールは消せてしまい、動かない関数が残る。だから消す順番は自分で考える
+2. **信頼ポリシーを「AWS サービスに処理を任せるもの」、権限ポリシーを「誰にどの処理をさせるか」と説明した**
+   信頼ポリシーは「誰がこのロールを引き受けてよいか」。権限ポリシーには「誰が」は書かず、付けた相手で決まる
+3. **CLI の違いを「エンドポイントだけ」と答えた**
+   認証情報（ダミーで受け付け、アカウント `000000000000` のルート扱い）も違う
+
+## LocalStack と本番 AWS の違いメモ
+
+- 作り直したロールの信頼ポリシーの `Action` が `stas:AssuemRole` とタイポしていたが、LocalStack では Lambda が動いた。本番ではロールを引き受けられず関数が動かない
+- 本番ではロールにポリシーが付いたままだと `delete-role` が `DeleteConflict` になる。`list-role-policies` / `list-attached-role-policies` で確かめ、`delete-role-policy` / `detach-role-policy` で外してから消す
+- バージョニングが有効なバケットは、本番では `s3 rm --recursive` のあとも古いバージョンと削除マーカーが残り、`delete-bucket` が `BucketNotEmpty` のままになる
+- 本番では普段の操作にルートユーザーを使わない
+
+## 参考ドキュメント
+
+- [IAM ロールの削除](https://docs.aws.amazon.com/ja_jp/IAM/latest/UserGuide/id_roles_manage_delete.html)
+- [S3 バケットの削除](https://docs.aws.amazon.com/ja_jp/AmazonS3/latest/userguide/delete-bucket.html)
+- [アイデンティティベースおよびリソースベースのポリシー](https://docs.aws.amazon.com/ja_jp/IAM/latest/UserGuide/access_policies_identity-vs-resource.html)
