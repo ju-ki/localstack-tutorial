@@ -7,5 +7,6 @@ services:
       - "127.0.0.1:4566:4566"
     environment:
       - DOCKER_HOST=unix:///var/run/docker.sock
+      - DEFAULT_REGION=ap-northeast-1
     volumes:
-      - '/var/run/docker.sock:/var/run/docker.sock'    
+      - '/var/run/docker.sock:/var/run/docker.sock'

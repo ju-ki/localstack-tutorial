@@ -1,0 +1,27 @@
+
+services:
+  go-app:
+    container_name: go-app
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      - DOCKER_HOST=unix:///var/run/docker.sock
+    depends_on:
+      - localstack
+    volumes:
+      - '../:/workspaces/'
+    command: sleep infinity
+
+  localstack:
+    image: localstack/localstack:3
+    container_name: localstack_demo
+    ports:
+      - "127.0.0.1:4566:4566"
+    environment:
+      - DOCKER_HOST=unix:///var/run/docker.sock
+      - DEFAULT_REGION=ap-northeast-1
+    volumes:
+      - '/var/run/docker.sock:/var/run/docker.sock'

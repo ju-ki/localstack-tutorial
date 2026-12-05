@@ -1,0 +1,15 @@
+{
+    "name": "Go&LocalStackApp",
+    "workspaceFolder": "/workspaces/",
+    "dockerComposeFile":"./docker-compose.yml",
+    "service": "go-app",
+    "runServices": ["go-app", "localstack"],
+    "remoteUser": "vscode",
+    "customizations": {
+		"vscode": {
+			"extensions": [
+				"golang.go"
+			]
+		}
+	}
+}
