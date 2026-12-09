@@ -13,6 +13,7 @@ services:
       - localstack
     volumes:
       - '../:/workspaces/'
+      - '~/.aws/:/root/.aws/'
     command: sleep infinity
 
   localstack:

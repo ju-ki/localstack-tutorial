@@ -4,7 +4,7 @@
     "dockerComposeFile":"./docker-compose.yml",
     "service": "go-app",
     "runServices": ["go-app", "localstack"],
-    "remoteUser": "vscode",
+    "remoteUser": "root",
     "customizations": {
 		"vscode": {
 			"extensions": [
