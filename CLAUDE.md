@@ -60,7 +60,7 @@
 
 ## Obsidian作業ログ
 チャットで意味のある成果があったとき、以下のファイルに追記する:
-- パス: ~/Dropbox/Apps/remotely-save/Obsidian Vault/ClaudeLog/YYYY-MM-DD.md
+- パス: /Apps/remotely-save/Obsidian Vault/ClaudeLog/YYYY-MM-DD.md
 - ファイルがなければ新規作成
 - 一番下に追記
 - フォーマット: 自由形式（要約ベース）
