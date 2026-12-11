@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -12,21 +14,65 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
+type S3Handler struct {
+	Client *s3.Client
+	Bucket string
+}
+
+var ErrBucketNotFound = errors.New("指定されたバケットは存在しません。")
+var ErrServer = errors.New("システムでエラーが発生しました。")
+
+func (h *S3Handler) ListFiles(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	output, err := h.Client.ListObjectsV2(context.TODO(), &s3.ListObjectsV2Input{
+		Bucket: aws.String(h.Bucket),
+	})
+
+	var noSuchBucket *types.NoSuchBucket
+
+	if errors.As(err, &noSuchBucket) {
+		log.Println(err)
+		http.Error(w, ErrBucketNotFound.Error(), http.StatusNotFound)
+		return
+	}
+
+	type fileType struct {
+		Key  *string
+		Size *int64
+	}
+
+	filesRes := make([]fileType, 0, len(output.Contents))
+
+	for _, obj := range output.Contents {
+		filesRes = append(filesRes, fileType{
+			Key:  obj.Key,
+			Size: obj.Size,
+		})
+	}
+
+	jsonData, err := json.Marshal(filesRes)
+
+	if err != nil {
+		log.Println(err)
+		http.Error(w, ErrServer.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Write(jsonData)
+}
+
 func main() {
+	S3Client := initS3Client()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintln(w, "Hello World")
 	})
 
-	mux.HandleFunc("GET /files", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintln(w, "Hello Files")
-	})
-
-	contens := initS3Client()
-
-	for _, obj := range contens {
-		log.Printf("key=%s size=%d", aws.ToString(obj.Key), *obj.Size)
+	handler := &S3Handler{
+		Client: S3Client,
+		Bucket: "day02-uploader",
 	}
+
+	mux.HandleFunc("GET /files", handler.ListFiles)
 
 	log.Println("Starting Server...")
 	err := http.ListenAndServe(":8080", mux)
@@ -36,7 +82,7 @@ func main() {
 
 }
 
-func initS3Client() []types.Object {
+func initS3Client() *s3.Client {
 	cfg, err := config.LoadDefaultConfig(context.Background())
 	if err != nil {
 		log.Fatalf("Load Failed to config: %v", err)
@@ -47,13 +93,5 @@ func initS3Client() []types.Object {
 		o.UsePathStyle = true
 	})
 
-	output, err := client.ListObjectsV2(context.TODO(), &s3.ListObjectsV2Input{
-		Bucket: aws.String("day02-uploader"),
-	})
-
-	if err != nil {
-		log.Fatalf("Load init s3: %v", err)
-	}
-
-	return output.Contents
+	return client
 }
