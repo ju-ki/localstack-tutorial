@@ -10,6 +10,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
@@ -60,6 +61,38 @@ func (h *S3Handler) ListFiles(w http.ResponseWriter, r *http.Request) {
 	w.Write(jsonData)
 }
 
+func (h *S3Handler) PostFile(w http.ResponseWriter, r *http.Request) {
+	file, handler, err := r.FormFile("file")
+
+	if err != nil {
+		log.Println(err)
+		http.Error(w, ErrServer.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "multipart/form-data")
+	fileName := handler.Filename
+	defer file.Close()
+
+	uploader := transfermanager.New(h.Client, func(o *transfermanager.Options) {
+		o.PartSizeBytes = 64 * 1024 * 1024
+	})
+
+	result, err := uploader.UploadObject(context.TODO(), &transfermanager.UploadObjectInput{
+		Bucket: &h.Bucket,
+		Body:   file,
+		Key:    aws.String("uploads/" + fileName),
+	})
+
+	if err != nil {
+		log.Println(err)
+		http.Error(w, ErrServer.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	fmt.Fprintln(w, *result.Location)
+
+}
+
 func main() {
 	S3Client := initS3Client()
 	mux := http.NewServeMux()
@@ -73,6 +106,7 @@ func main() {
 	}
 
 	mux.HandleFunc("GET /files", handler.ListFiles)
+	mux.HandleFunc("POST /files", handler.PostFile)
 
 	log.Println("Starting Server...")
 	err := http.ListenAndServe(":8080", mux)
