@@ -69,18 +69,17 @@ func (h *S3Handler) PostFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, ErrServer.Error(), http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "multipart/form-data")
 	fileName := handler.Filename
 	defer file.Close()
 
 	uploader := transfermanager.New(h.Client, func(o *transfermanager.Options) {
-		o.PartSizeBytes = 64 * 1024 * 1024
 	})
 
 	result, err := uploader.UploadObject(context.TODO(), &transfermanager.UploadObjectInput{
-		Bucket: &h.Bucket,
-		Body:   file,
-		Key:    aws.String("uploads/" + fileName),
+		Bucket:      &h.Bucket,
+		Body:        file,
+		IfNoneMatch: aws.String("*"),
+		Key:         aws.String("uploads/" + fileName),
 	})
 
 	if err != nil {
@@ -89,7 +88,18 @@ func (h *S3Handler) PostFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fmt.Fprintln(w, *result.Location)
+	res := map[string]string{
+		"Key": *result.Location,
+	}
+
+	jsonData, err := json.Marshal(res)
+
+	if err != nil {
+		log.Println(err)
+		http.Error(w, ErrServer.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Write(jsonData)
 
 }
 
